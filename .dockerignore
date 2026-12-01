@@ -1,0 +1,13 @@
+.git/
+.github/
+.venv/
+.vscode/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+.mcp.json
+data/
+*.db

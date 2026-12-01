@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
 from fastmcp import Context, FastMCP
 from fastmcp.server.elicitation import AcceptedElicitation
 from mcp.types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
 from pydantic import BaseModel, Field
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 from dbguard_mcp.adapters.audit import AuditLogger
 from dbguard_mcp.adapters.database import DatabaseAdapter
+from dbguard_mcp.core.auth import build_auth_verifier
 from dbguard_mcp.core.config import Settings, settings
 from dbguard_mcp.core.pii import redact_rows
 from dbguard_mcp.core.policy import evaluate_read_policy, evaluate_write_policy
@@ -83,10 +87,12 @@ def create_server(
         denied_tables=cfg.denied_table_set,
     )
     audit = audit_logger or AuditLogger(db_path=cfg.audit_db_path)
+    auth_verifier = build_auth_verifier(cfg.dbguard_api_key)
 
     mcp = FastMCP(
         name="DBGuard MCP",
         version="0.1.0",
+        auth=auth_verifier,
         instructions=(
             "Policy-enforced database governance gateway. Always inspect schema via "
             "inspect_schema or dbguard://schema before writing SQL, check expensive queries "
@@ -94,6 +100,26 @@ def create_server(
             "to query restricted tables or bypass row limits."
         ),
     )
+
+    # -------------------------------------------------------------------------
+    # OPERATIONAL HEALTH PROBE (Unauthenticated for Cloud Run / Render / K8s)
+    # -------------------------------------------------------------------------
+
+    @mcp.custom_route("/health", methods=["GET"])
+    async def health_check(request: Request) -> JSONResponse:
+        """Readiness probe verifying server status and audit hash-chain integrity."""
+        integrity = audit.verify_chain()
+        is_healthy = bool(integrity.get("valid", False))
+        payload = {
+            "status": "healthy" if is_healthy else "degraded",
+            "service": "DBGuard MCP",
+            "version": "0.1.0",
+            "dialect": adapter.dialect,
+            "auth_enabled": auth_verifier is not None,
+            "audit_chain_valid": is_healthy,
+            "audit_entries": integrity.get("checked_entries", 0),
+        }
+        return JSONResponse(payload, status_code=200 if is_healthy else 503)
 
     # -------------------------------------------------------------------------
     # 6 PRODUCTION TOOLS
@@ -471,6 +497,7 @@ def create_server(
             "query_timeout_seconds": cfg.query_timeout_seconds,
             "mask_pii": cfg.mask_pii,
             "denied_tables": sorted(cfg.denied_table_set),
+            "auth_enabled": auth_verifier is not None,
             "write_approval_mechanism": (
                 "Dual-era MCP Elicitation (2026-07-28 InputRequiredResult + legacy ctx.elicit)"
             ),
@@ -553,10 +580,13 @@ mcp = create_server()
 def main() -> None:
     """CLI entrypoint for launching DBGuard MCP over STDIO or Streamable HTTP."""
     if settings.mcp_transport == "http":
+        port = int(os.environ.get("PORT", str(settings.mcp_port)))
         mcp.run(
             transport="http",
             host=settings.mcp_host,
-            port=settings.mcp_port,
+            port=port,
+            path="/mcp",
+            stateless_http=True,
         )
     else:
         mcp.run(transport="stdio")
