@@ -104,7 +104,25 @@ def create_server(
     # -------------------------------------------------------------------------
     # OPERATIONAL HEALTH PROBE (Unauthenticated for Cloud Run / Render / K8s)
     # -------------------------------------------------------------------------
-
+    @mcp.custom_route("/", methods=["GET"])
+    async def root_info(request: Request) -> JSONResponse:
+        """Public service metadata card for browsers and API discovery."""
+        return JSONResponse(
+            {
+                "service": "DBGuard MCP",
+                "version": "0.1.0",
+                "status": "online",
+                "description": (
+                    "Policy-enforced MCP server for safe SQL execution, EXPLAIN cost "
+                    "gating, PII redaction, and human-in-the-loop write approvals."
+                ),
+                "endpoints": {
+                    "health": "/health",
+                    "mcp_streamable_http": "/mcp (POST, Bearer token required)",
+                },
+                "repository": "https://github.com/PATNALAMAHESHCHANDRAMOULI/dbguard-mcp",
+            }
+        )
     @mcp.custom_route("/health", methods=["GET"])
     async def health_check(request: Request) -> JSONResponse:
         """Readiness probe verifying server status and audit hash-chain integrity."""
